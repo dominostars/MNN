@@ -34,6 +34,15 @@ struct KVMeta {
     std::vector<int> reserveHost;
     // Attention scaling override (gemma4 uses 1.0 instead of 1/sqrt(head_dim))
     float attn_scale = 0.0f; // 0 means use default 1/sqrt(head_dim)
+    // Linear-attention (gated delta rule) recurrent-state control for KV-reuse.
+    // eraseHistory() rewinds the positional KV cache of the full-attention
+    // layers, but the SSM recurrent state of the linear layers is not position-
+    // indexed, so it is left polluted by the previous turn. To make a
+    // system-prompt-reuse pattern correct, snapshot the recurrent+conv state at
+    // the cached boundary (Snapshot) and restore it before each subsequent turn
+    // (Restore). No-op for non-linear models (no snapshot buffers allocated).
+    enum LinearStateOp { LinearStateNoop = 0, LinearStateSnapshot = 1, LinearStateRestore = 2 };
+    int linear_state_op = LinearStateNoop;
     int computeReverseSize() const {
         int sum = 0;
         for (int i=0; i<n_reserve; ++i) {

@@ -325,6 +325,35 @@ ErrorCode CPULinearAttention::onExecute(const std::vector<Tensor*>& inputs, cons
         }
     }
 
+    // KV-reuse boundary snapshot/restore (gated delta rule). On a prefill step,
+    // Snapshot copies the live conv+recurrent state into host buffers (taken once
+    // at the cached system-prompt boundary); Restore copies them back before each
+    // reused turn so the SSM state rewinds in lockstep with eraseHistory()'s
+    // positional-KV rewind. Runs after the full-reset block above so it wins in
+    // reuse mode; disabled when the disk prefix-cache path is active.
+    if (seqLen > 1 && mMeta != nullptr && mMeta->file_name.empty()
+        && mMeta->linear_state_op != KVMeta::LinearStateNoop) {
+        if (mMeta->linear_state_op == KVMeta::LinearStateSnapshot) {
+            if (mStateCache->mConvState.get() != nullptr) {
+                size_t n = mStateCache->mConvState->elementSize();
+                mStateCache->mConvSnapshot.resize(n);
+                ::memcpy(mStateCache->mConvSnapshot.data(), mStateCache->mConvState->host<int8_t>(), n);
+            }
+            if (mStateCache->mRecurrentState.get() != nullptr) {
+                size_t n = mStateCache->mRecurrentState->elementSize();
+                mStateCache->mRecurrentSnapshot.resize(n);
+                ::memcpy(mStateCache->mRecurrentSnapshot.data(), mStateCache->mRecurrentState->host<int8_t>(), n);
+            }
+        } else if (mMeta->linear_state_op == KVMeta::LinearStateRestore) {
+            if (mStateCache->mConvState.get() != nullptr && !mStateCache->mConvSnapshot.empty()) {
+                ::memcpy(mStateCache->mConvState->host<int8_t>(), mStateCache->mConvSnapshot.data(), mStateCache->mConvSnapshot.size());
+            }
+            if (mStateCache->mRecurrentState.get() != nullptr && !mStateCache->mRecurrentSnapshot.empty()) {
+                ::memcpy(mStateCache->mRecurrentState->host<int8_t>(), mStateCache->mRecurrentSnapshot.data(), mStateCache->mRecurrentSnapshot.size());
+            }
+        }
+    }
+
     // Load prefix cache from disk (PendingRead)
     if (mMeta != nullptr && mMeta->file_name.size() > 0 && mMeta->file_flag == KVMeta::PendingRead) {
         int layer_index = mMeta->layer_index;

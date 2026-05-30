@@ -757,7 +757,17 @@ void Llm::reset() {
     mContext->audio_us = 0;
     mContext->audio_input_s = 0.0f;
     mMeta->remove = mMeta->previous;
+    mMeta->linear_state_op = KVMeta::LinearStateNoop;
     mCachedPromptText.clear();
+}
+
+// Snapshot the linear-attention recurrent+conv state at the current boundary so
+// a later eraseHistory() can rewind the SSM state to here (not just the
+// positional KV). Call once after prefilling the cacheable system block in a
+// KV-reuse loop. No-op for non-linear models. The actual copy happens lazily on
+// the next prefill step inside CPULinearAttention (which owns the state).
+void Llm::snapshotLinearState() {
+    mMeta->linear_state_op = KVMeta::LinearStateSnapshot;
 }
 
 void Llm::generate_init(std::ostream* os, const char* end_with) {
@@ -800,6 +810,10 @@ void Llm::eraseHistory(size_t begin, size_t end) {
         MNN_ERROR("MNN-LLM: erase history hasn't been executed by response, override erase info\n");
     }
     mMeta->remove = mMeta->previous - begin;
+    // Rewind the linear-attention (gated delta rule) recurrent state to the
+    // snapshot taken at the reuse boundary, in lockstep with the positional-KV
+    // rewind above. No-op if no snapshot was taken (non-linear models).
+    mMeta->linear_state_op = KVMeta::LinearStateRestore;
     int revertNumber = 0;
     if (end != mMeta->previous) {
         mMeta->reserveHost.resize(2);

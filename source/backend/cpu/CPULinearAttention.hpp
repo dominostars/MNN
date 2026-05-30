@@ -22,6 +22,11 @@ namespace MNN {
 struct StateCache {
     std::shared_ptr<Tensor> mConvState;      // Conv1D padding state: [B, D, kernel_size - 1]
     std::shared_ptr<Tensor> mRecurrentState; // Gated Delta Rule recurrent state S: [B, H, d_k, d_v]
+    // Host-side snapshots of the above at a KV-reuse boundary (e.g. after the
+    // cached system-prompt prefill). Restored before each reused turn so the
+    // recurrent state rewinds with the positional KV. Empty until first snapshot.
+    std::vector<int8_t> mConvSnapshot;
+    std::vector<int8_t> mRecurrentSnapshot;
 };
 
 class CPULinearAttention : public Execution {
